@@ -1,0 +1,29 @@
+name: Build Checkup Studios
+on: [push, workflow_dispatch]
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S checkup-studios -B build -A x64
+      - run: cmake --build build --config Release --parallel 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CheckupStudios-Windows
+          path: build/CheckupStudios_artefacts/Release/Checkup Studios.exe
+          if-no-files-found: error
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S checkup-studios -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --config Release --parallel 3
+      - run: |
+          cd build/CheckupStudios_artefacts/Release
+          codesign --force --deep --sign - "Checkup Studios.app"
+          ditto -c -k --keepParent "Checkup Studios.app" "$GITHUB_WORKSPACE/CheckupStudios-macOS.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CheckupStudios-macOS
+          path: CheckupStudios-macOS.zip
+          if-no-files-found: error
