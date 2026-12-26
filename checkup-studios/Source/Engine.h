@@ -25,7 +25,7 @@ struct Channel { int id = 0; juce::String name; Plug plug; float vol = 0.78f, pa
 struct Pattern { juce::String name; int bars = 1; std::map<int, std::vector<Note>> notes; };
 struct SampleData { juce::AudioBuffer<float> buf; double rate = 44100; };
 struct Clip { int track = 0, start = 0, len = kBar, pattern = 0; juce::String file; std::shared_ptr<SampleData> audio; };
-struct Insert { juce::String name; Plug slots[kSlots]; float vol = 0.8f, pan = 0; bool mute = false, solo = false; float peak[2] = {}; };
+struct Insert { juce::String name; Plug slots[kSlots]; float vol = 0.8f, pan = 0; bool mute = false, solo = false; float peak[2] = {}; int quiet = 0; };
 
 struct Project
 {
@@ -237,7 +237,7 @@ public:
         out.clear();
         auto& pr = project;
         const double tps = pr.bpm * kPPQ / 60.0 / rate;
-        std::map<int, juce::MidiBuffer> midi;
+        for (auto& m : midi) m.second.clear();
 
         if (panic) { for (auto& c : pr.channels) midi[c->id].addEvent (juce::MidiMessage::allNotesOff (1), 0); panic = false; }
         for (auto& p : pending) midi[p.ch].addEvent (juce::MidiMessage::noteOn (1, p.key, p.vel), 0);
@@ -254,8 +254,9 @@ public:
             else { it->remaining -= n; ++it; }
         }
 
-        std::vector<juce::AudioBuffer<float>> bus;
-        for (size_t i = 0; i < pr.inserts.size(); ++i) { bus.emplace_back (2, n); bus.back().clear(); }
+        bus.resize (pr.inserts.size());
+        for (auto& b : bus) { b.setSize (2, n, false, false, true); b.clear(); }
+        fed.assign (pr.inserts.size(), 0);
 
         const int loopLen = songMode ? pr.songLength() : pattern().bars * kBar;
         if (playing && loopLen <= 0) playing = false;
@@ -277,29 +278,45 @@ public:
         for (auto& c : pr.channels)
         {
             if (c->plug.proc == nullptr) continue;
-            juce::AudioBuffer<float> tmp (2, n); tmp.clear();
-            run (c->plug, tmp, midi[c->id]);
+            auto& events = midi[c->id];
+            if (events.isEmpty())    // silent built-in instruments cost nothing
+                if (auto* cu = dynamic_cast<CuPlugin*> (c->plug.proc.get())) if (cu->isIdle()) continue;
+            tmp.setSize (2, n, false, false, true); tmp.clear();
+            run (c->plug, tmp, events);
             if (c->mute) continue;
-            auto& dest = bus[(size_t) juce::jlimit (0, (int) bus.size() - 1, c->insert)];
+            const auto target = (size_t) juce::jlimit (0, (int) bus.size() - 1, c->insert);
+            fed[target] = 1;
+            auto& dest = bus[target];
             dest.addFrom (0, 0, tmp, 0, 0, n, c->vol * juce::jmin (1.0f, 1 - c->pan));
             dest.addFrom (1, 0, tmp, 1, 0, n, c->vol * juce::jmin (1.0f, 1 + c->pan));
         }
 
         bool anySolo = false;
         for (size_t i = 1; i < pr.inserts.size(); ++i) anySolo |= pr.inserts[i]->solo;
-        juce::MidiBuffer none;
         for (size_t k = 1; k <= pr.inserts.size(); ++k)      // every insert, then the master (0)
         {
             const size_t i = k % pr.inserts.size();
             auto& ins = *pr.inserts[i];
             auto& b = bus[i];
+            if (i == 0) for (int ch = 0; ch < 2 && ! fed[0]; ++ch) fed[0] = b.getMagnitude (ch, 0, n) > 0.0f;   // audio clips
+            bool active = false, onlyBuiltIn = true;
+            for (auto& s : ins.slots)
+                if (s.proc != nullptr && ! s.bypass) { active = true; onlyBuiltIn = onlyBuiltIn && dynamic_cast<CuPlugin*> (s.proc.get()) != nullptr; }
+            // Skip an insert with no input once its effect tails have died away. VST3s may make sound on their own.
+            if (! fed[i] && (! active || (onlyBuiltIn && ins.quiet > (int) (rate * 4))))
+            {
+                for (auto& level : ins.peak) level = level < 0.001f ? 0.0f : level * 0.85f;
+                continue;
+            }
             for (auto& s : ins.slots) if (s.proc != nullptr && ! s.bypass) run (s, b, none);
+            const bool quietNow = ! fed[i] && b.getMagnitude (0, 0, n) < 1.0e-5f && b.getMagnitude (1, 0, n) < 1.0e-5f;
+            ins.quiet = quietNow ? juce::jmin (ins.quiet + n, 1 << 28) : 0;
             const bool silent = ins.mute || (i != 0 && anySolo && ! ins.solo);
             const float g = silent ? 0.0f : ins.vol * 1.25f;
             b.applyGain (0, 0, n, g * juce::jmin (1.0f, 1 - ins.pan));
             b.applyGain (1, 0, n, g * juce::jmin (1.0f, 1 + ins.pan));
             for (int ch = 0; ch < 2; ++ch) ins.peak[ch] = juce::jmax (b.getMagnitude (ch, 0, n), ins.peak[ch] * 0.85f);
-            if (i != 0) for (int ch = 0; ch < 2; ++ch) bus[0].addFrom (ch, 0, b, ch, 0, n);
+            if (i != 0) { for (int ch = 0; ch < 2; ++ch) bus[0].addFrom (ch, 0, b, ch, 0, n); fed[0] = 1; }
         }
         for (int ch = 0; ch < 2; ++ch)
         {
@@ -461,7 +478,11 @@ private:
     std::vector<Pending> pending;
     std::vector<Active> active;
     bool panic = false;
-    juce::AudioBuffer<float> scratch;
+    juce::AudioBuffer<float> scratch, tmp;
+    std::vector<juce::AudioBuffer<float>> bus;
+    std::vector<char> fed;
+    std::map<int, juce::MidiBuffer> midi;
+    juce::MidiBuffer none;
 
     void prepareAll (bool offline)
     {

@@ -87,6 +87,21 @@ inline int runSelfTest (const juce::StringArray& args)
     check (f.project.channels.size() == 5 && f.project.clips.size() == 8 && f.project.inserts[1]->slots[1].proc != nullptr
            && f.project.patterns[0].notes == e.project.patterns[0].notes, "project survives a round trip");
 
+    // audio engine load: how much of real time it takes to compute the sound
+    for (bool playing : { false, true })
+    {
+        demoSong (e);
+        e.songMode = false; e.rate = 44100;
+        if (playing) e.play();
+        juce::AudioBuffer<float> b (2, 512);
+        const int blocks = (int) (60.0 * 44100 / 512);
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        for (int i = 0; i < blocks; ++i) e.process (b);
+        const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+        std::cout << "  load " << (playing ? "playing: " : "stopped: ") << juce::String (ms / 600.0, 2) << "% of one core" << std::endl;
+        e.stop();
+    }
+
     for (auto& a : args)
     {
         if (! juce::File::isAbsolutePath (a)) continue;

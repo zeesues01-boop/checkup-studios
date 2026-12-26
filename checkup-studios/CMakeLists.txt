@@ -16,7 +16,10 @@ else()
   FetchContent_MakeAvailable(JUCE)
 endif()
 
-juce_add_gui_app(CheckupStudios PRODUCT_NAME "Checkup Studios" COMPANY_NAME "Checkup")
+juce_add_gui_app(CheckupStudios PRODUCT_NAME "Checkup Studios" COMPANY_NAME "Checkup"
+  ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Source/icon_big.png"      # .exe and .app icon
+  ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/Source/icon_small.png") # tighter crop for tiny sizes
+juce_add_binary_data(CuAssets SOURCES Source/logo.png)           # logo shown inside the app
 juce_generate_juce_header(CheckupStudios)
 target_sources(CheckupStudios PRIVATE Source/Main.cpp)
 target_compile_definitions(CheckupStudios PRIVATE
@@ -24,8 +27,8 @@ target_compile_definitions(CheckupStudios PRIVATE
   JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:CheckupStudios,JUCE_PRODUCT_NAME>"
   JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:CheckupStudios,JUCE_VERSION>")
 if(MSVC)
-  set_property(TARGET CheckupStudios PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  set_property(TARGET CheckupStudios CuAssets PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 target_link_libraries(CheckupStudios
-  PRIVATE juce::juce_audio_utils juce::juce_audio_processors juce::juce_audio_formats
+  PRIVATE CuAssets juce::juce_audio_utils juce::juce_audio_processors juce::juce_audio_formats
   PUBLIC juce::juce_recommended_config_flags)

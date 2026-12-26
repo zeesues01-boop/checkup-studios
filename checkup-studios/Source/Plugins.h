@@ -44,6 +44,7 @@ public:
             loadExtra (*x);
         }
     }
+    virtual bool isIdle() const { return false; }   // true when an instrument has nothing left to play
     virtual void saveExtra (juce::XmlElement&) {}
     virtual void loadExtra (const juce::XmlElement&) {}
 
@@ -387,6 +388,7 @@ struct CuSynth : CuPlugin
         add ("Gain", 0, 1, 0.5f);
     }
     void reset() override { for (auto& x : voices) x = {}; }
+    bool isIdle() const override { for (auto& x : voices) if (x.key >= 0) return false; return true; }
 
     void noteOn (int key, float vel)
     {
@@ -515,6 +517,7 @@ struct CuSampler : CuPlugin
         else path = p;
     }
     void reset() override { for (auto& x : voices) x.pos = -1; }
+    bool isIdle() const override { for (auto& x : voices) if (x.pos >= 0) return false; return true; }
     void render (juce::AudioBuffer<float>& buf, int from, int to)
     {
         const int snd = juce::roundToInt (v (0));

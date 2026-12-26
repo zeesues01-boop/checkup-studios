@@ -36,7 +36,7 @@ public:
         auto& m = window->main();
         const int shot = args.indexOf ("--screenshot");
         if (shot >= 0) { takeScreenshot (args[shot + 1], args[shot + 2]); return; }
-        m.startScan();
+        if (m.scanAtStartup()) m.startScan();    // optional, off by default
         for (auto& a : args)
             if (juce::File::isAbsolutePath (a) && juce::File (a).existsAsFile()) m.open (juce::File (a));
     }

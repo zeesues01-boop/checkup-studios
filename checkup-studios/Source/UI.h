@@ -1,6 +1,7 @@
 // Checkup Studios interface: toolbar, browser, channel rack, piano roll, playlist, mixer.
 #pragma once
 #include "FlImport.h"
+#include <BinaryData.h>
 
 namespace col
 {
@@ -238,6 +239,29 @@ struct PluginWindow : juce::DocumentWindow
     }
     ~PluginWindow() override { clearContentComponent(); }
     void closeButtonPressed() override { if (onClose) onClose(); }
+};
+
+//============================================================================== settings
+struct Settings
+{
+    juce::File file;
+    bool scanAtStartup = false, lowSpec = false;
+    void load (const juce::File& dir)
+    {
+        file = dir.getChildFile ("settings.xml");
+        if (auto x = juce::parseXML (file))
+        {
+            scanAtStartup = x->getBoolAttribute ("scanAtStartup");
+            lowSpec = x->getBoolAttribute ("lowSpec");
+        }
+    }
+    void save() const
+    {
+        juce::XmlElement x ("settings");
+        x.setAttribute ("scanAtStartup", scanAtStartup);
+        x.setAttribute ("lowSpec", lowSpec);
+        x.writeTo (file);
+    }
 };
 
 //============================================================================== shared state
@@ -513,7 +537,14 @@ struct PianoRoll : juce::Component
     struct Grid : juce::Component
     {
         PianoRoll& r; int drag = -1; bool sizing = false; int grabDx = 0;
-        Grid (PianoRoll& o) : r (o) {}
+        Grid (PianoRoll& o) : r (o) { setOpaque (true); }
+        int drawnHead = 0;
+        void movePlayhead()
+        {
+            const int x = xOf ((int) r.app.engine.position);
+            repaint (drawnHead - 1, 0, 4, getHeight()); repaint (x - 1, 0, 4, getHeight());
+            drawnHead = x;
+        }
         std::vector<Note>& notes() { return r.app.engine.pattern().notes[r.app.selectedChannel]; }
         int xOf (int tick) const { return kKeys + (int) (tick * r.zoom); }
         int tickOf (int x) const { return juce::jmax (0, (int) ((x - kKeys) / r.zoom)); }
@@ -699,7 +730,14 @@ struct Playlist : juce::Component
     struct Grid : juce::Component, juce::FileDragAndDropTarget
     {
         Playlist& p; int drag = -1; bool sizing = false; int grab = 0;
-        Grid (Playlist& o) : p (o) {}
+        Grid (Playlist& o) : p (o) { setOpaque (true); }
+        int drawnHead = 0;
+        void movePlayhead()
+        {
+            const int x = xOf ((int) p.app.engine.position);
+            repaint (drawnHead - 1, 0, 4, getHeight()); repaint (x - 1, 0, 4, getHeight());
+            drawnHead = x;
+        }
         int xOf (int t) const { return kHead + (int) (t * p.zoom); }
         int tickOf (int x) const { return juce::jmax (0, (int) ((x - kHead) / p.zoom)); }
         juce::Rectangle<int> boundsOf (const Clip& c) const { return { xOf (c.start), kRuler + c.track * kTrack + 1, juce::jmax (6, (int) (c.len * p.zoom)), kTrack - 2 }; }
@@ -843,6 +881,18 @@ struct Mixer : juce::Component
         juce::Slider fader, pan;
         juce::TextButton mute { "M" }, solo { "S" };
         std::function<void()> selected;
+        int drawn[2] = { -1, -1 };
+        void updateMeter()
+        {
+            bool changed = false;
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const int level = (int) (200.0f * juce::jlimit (0.0f, 1.0f, (juce::Decibels::gainToDecibels (ins().peak[ch], -60.0f) + 60.0f) / 60.0f));
+                changed = changed || level != drawn[ch];
+                drawn[ch] = level;
+            }
+            if (changed) repaint (4, 60, 18, getHeight() - 90);
+        }
         Strip (App& a, int i) : app (a), index (i)
         {
             auto& in = ins();
@@ -1044,12 +1094,14 @@ public:
         app.showPianoRoll = [this] (int id) { app.selectedChannel = id; rollPanel.show(); roll.rebuild(); };
 
         app.engine.newDefaultProject();
+        settings.load (app.engine.host.dir);
         device.initialiseWithDefaultDevices (0, 2);
         device.addAudioCallback (&app.engine);
+        addMouseListener (this, true);
         setWantsKeyboardFocus (true);
         setSize (1280, 760);
         refresh();
-        startTimerHz (30);
+        applyPerformance();
     }
     ~MainComponent() override
     {
@@ -1065,6 +1117,20 @@ public:
         bRack.setToggleState (rackPanel.isVisible(), juce::dontSendNotification);
         bRoll.setToggleState (rollPanel.isVisible(), juce::dontSendNotification);
         bMixer.setToggleState (mixerPanel.isVisible(), juce::dontSendNotification);
+    }
+    bool scanAtStartup() const { return settings.scanAtStartup; }
+    // Low-end mode: a larger audio buffer (fewer crackles), fewer screen updates and no shadows.
+    void applyPerformance()
+    {
+        startTimerHz (settings.lowSpec ? 15 : 30);
+        auto setup = device.getAudioDeviceSetup();
+        if (settings.lowSpec && setup.bufferSize > 0 && setup.bufferSize < 1024) { setup.bufferSize = 1024; device.setAudioDeviceSetup (setup, true); }
+        repaint();
+    }
+    void mouseUp (const juce::MouseEvent&) override    // show edits made in one window in the others
+    {
+        for (auto* r : rack.rows) r->repaint();
+        playlist.grid.repaint();
     }
     void startScan()
     {
@@ -1092,21 +1158,21 @@ public:
         g.setGradientFill (col::vertical (col::raised.darker (0.15f), col::panel, bar)); g.fillRoundedRectangle (bar, 14.0f);
         g.setColour (juce::Colours::white.withAlpha (0.07f)); g.drawRoundedRectangle (bar, 14.0f, 1.0f);
 
-        const juce::Rectangle<float> logo (18, 19, 32, 32);
-        g.setGradientFill ({ col::accent, logo.getX(), logo.getY(), col::accent2, logo.getRight(), logo.getBottom(), false });
-        g.fillRoundedRectangle (logo, 9.0f);
-        juce::Path tick; tick.startNewSubPath (26, 35); tick.lineTo (32, 42); tick.lineTo (43, 28);
-        g.setColour (juce::Colours::white); g.strokePath (tick, juce::PathStrokeType (3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour (col::text); g.setFont (uiFont (15.0f, true)); g.drawText ("checkup", 57, 18, 70, 18, juce::Justification::centredLeft);
-        g.setColour (col::dim); g.setFont (uiFont (12.0f)); g.drawText ("studios", 57, 34, 70, 16, juce::Justification::centredLeft);
+        g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+        g.setOpacity (1.0f);
+        g.drawImage (juce::ImageCache::getFromMemory (BinaryData::logo_png, BinaryData::logo_pngSize), juce::Rectangle<float> (13, 13, 44, 44));
+        g.setColour (col::text); g.setFont (uiFont (15.0f, true)); g.drawText ("checkup", 61, 18, 70, 18, juce::Justification::centredLeft);
+        g.setColour (col::dim); g.setFont (uiFont (12.0f)); g.drawText ("studios", 61, 34, 70, 16, juce::Justification::centredLeft);
 
         g.setColour (col::dark); g.fillRoundedRectangle (clock.toFloat(), 8.0f);
         g.setColour (col::green); g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 18.0f, juce::Font::bold));
         const int t = (int) app.engine.position;
         g.drawText (juce::String (t / kBar + 1) + ":" + juce::String (t % kBar / kStep + 1).paddedLeft ('0', 2), clock, juce::Justification::centred);
 
+        g.setColour (col::dim); g.setFont (uiFont (12.0f));
+        g.drawText ("Audio CPU " + juce::String (cpu) + "%" + (settings.lowSpec ? "  |  Low-end mode" : ""), cpuArea(), juce::Justification::centredLeft);
         for (auto* p : { &playlistPanel, &rackPanel, &rollPanel, &mixerPanel })
-            if (p->isVisible()) juce::DropShadow (juce::Colours::black.withAlpha (0.55f), 18, { 0, 6 }).drawForRectangle (g, p->getBounds().reduced (6));
+            if (p->isVisible() && ! settings.lowSpec) juce::DropShadow (juce::Colours::black.withAlpha (0.55f), 18, { 0, 6 }).drawForRectangle (g, p->getBounds().reduced (6));
         if (status.isNotEmpty()) { g.setColour (col::dim); g.setFont (uiFont (12.0f)); g.drawText (status, 8, getHeight() - 20, getWidth() - 16, 18, juce::Justification::centredRight); }
     }
     void resized() override
@@ -1210,6 +1276,9 @@ private:
                      bPlaylist { "Playlist" }, bRack { "Rack" }, bRoll { "Piano" }, bMixer { "Mixer" }, scanButton { "Plugins" };
     juce::Slider tempo, swing, master;
     juce::Rectangle<int> clock;
+    Settings settings;
+    int cpu = 0, lastStep = -1;
+    juce::Rectangle<int> cpuArea() const { return { 14, getHeight() - 20, 200, 18 }; }
     juce::String status;
     juce::File projectFile;
     std::unique_ptr<juce::FileChooser> chooser;
@@ -1335,6 +1404,18 @@ private:
         }); });
         m.addSeparator();
         m.addItem ("Undo (notes and clips)", ! app.undo.empty(), false, [this] { app.doUndo(); });
+        m.addItem ("Low-end PC mode", true, settings.lowSpec, [this]
+        {
+            settings.lowSpec = ! settings.lowSpec;
+            settings.save();
+            if (! settings.lowSpec)
+            {
+                auto setup = device.getAudioDeviceSetup();
+                setup.bufferSize = 0;    // back to the device default
+                device.setAudioDeviceSetup (setup, true);
+            }
+            applyPerformance();
+        });
         m.addItem ("Audio settings...", [this]
         {
             auto* sel = new juce::AudioDeviceSelectorComponent (device, 0, 0, 2, 2, false, false, true, false);
@@ -1348,7 +1429,9 @@ private:
     void scanMenu()
     {
         juce::PopupMenu m;
-        m.addItem ("Scan for new VST3 plugins", [this] { startScan(); });
+        if (scanner == nullptr) m.addItem ("Scan for VST3 plugins now", [this] { startScan(); });
+        else m.addItem ("Stop scanning", [this] { scanner.reset(); app.engine.host.save(); status = "Scan stopped"; browser.update(); repaint(); });
+        m.addItem ("Scan automatically at startup", true, settings.scanAtStartup, [this] { settings.scanAtStartup = ! settings.scanAtStartup; settings.save(); });
         m.addItem ("Add a plugin folder...", [this]
         {
             chooser = std::make_unique<juce::FileChooser> ("Folder containing .vst3 plugins");
@@ -1387,14 +1470,24 @@ private:
         }
         const bool playing = app.engine.playing;
         playButton.setToggleState (playing, juce::dontSendNotification);
-        if (playing || wasPlaying || ++ticks % 8 == 0)
+        if (playing || wasPlaying)
         {
-            for (auto* r : rack.rows) r->repaint();
-            if (rollPanel.isVisible()) roll.grid.repaint();
-            playlist.grid.repaint();
-            repaint (clock);
+            const int step = playing ? (int) (app.engine.position / kStep) : -1;
+            if (step != lastStep)      // the rack and clock only change once per step
+            {
+                if (rackPanel.isVisible()) for (auto* r : rack.rows) r->repaint();
+                repaint (clock);
+                lastStep = step;
+            }
+            if (rollPanel.isVisible()) roll.grid.movePlayhead();
+            if (playlistPanel.isVisible()) playlist.grid.movePlayhead();
         }
         wasPlaying = playing;
-        if (mixerPanel.isVisible()) for (auto* s : mixer.items) s->repaint();
+        if (mixerPanel.isVisible()) for (auto* s : mixer.items) s->updateMeter();
+        if (++ticks % (settings.lowSpec ? 15 : 30) == 0)
+        {
+            const int now = juce::roundToInt (device.getCpuUsage() * 100.0);
+            if (now != cpu) { cpu = now; repaint (cpuArea()); }
+        }
     }
 };
