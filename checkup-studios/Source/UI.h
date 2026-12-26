@@ -173,7 +173,8 @@ struct CuEditor : juce::Component, private juce::Timer
             load.onClick = [this]
             {
                 chooser = std::make_unique<juce::FileChooser> ("Load sample", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
-                chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe = juce::Component::SafePointer<CuEditor> (this)] (const juce::FileChooser& fc)
+                CuEditor* self = this;   // MSVC: "this" is not usable in the capture below
+                chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe = juce::Component::SafePointer<CuEditor> (self)] (const juce::FileChooser& fc)
                 {
                     if (safe != nullptr && static_cast<CuSampler&> (safe->p).loadFile (fc.getResult())) safe->box.setSelectedId (1, juce::dontSendNotification);
                 });
@@ -1039,7 +1040,7 @@ public:
         for (auto* p : { &playlistPanel, &rackPanel, &rollPanel, &mixerPanel }) p->onToggle = [this] { lightButtons(); };
         lightButtons();
 
-        app.refresh = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->refresh(); }); };
+        app.refresh = [self = this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (self)] { if (safe != nullptr) safe->refresh(); }); };
         app.showPianoRoll = [this] (int id) { app.selectedChannel = id; rollPanel.show(); roll.rebuild(); };
 
         app.engine.newDefaultProject();
